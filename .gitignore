@@ -1,0 +1,24 @@
+# credentials & local state — never commit
+auth.json
+config.json
+.env
+.env.*
+whitelist-macs.txt
+
+# runtime artifacts
+videos/
+thumbs/
+thumbs-*/
+*.tar.gz
+*.bak
+*.log
+*.db
+*.db-journal
+
+# editors / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+__pycache__/
+*.pyc

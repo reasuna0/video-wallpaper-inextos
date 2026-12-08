@@ -1,0 +1,20 @@
+services:
+  video-wallpaper:
+    image: video-wallpaper:ffmpeg
+    container_name: video-wallpaper
+    restart: unless-stopped
+    # 读取宿主 ARP 表（/api/whoami）需要 host 网络
+    network_mode: host
+    volumes:
+      - /opt/video-wallpaper/server.py:/app/server.py:ro
+      - /opt/video-wallpaper:/opt/video-wallpaper
+      - /opt/roceos/www:/opt/roceos/www
+      - /opt/roceos/data:/opt/roceos/data
+      - /mnt:/mnt
+      - /tmp:/tmp
+    working_dir: /app
+    command: python server.py
+    environment:
+      - TZ=Asia/Shanghai
+      # 口令由 install.sh 首次安装时写入 /opt/video-wallpaper/auth.json（加盐 PBKDF2，权限 600）
+      # 也可用 VW_ADMIN_USER / VW_ADMIN_PASSWORD 覆盖；都不设则首次登录随机生成并打印到 docker logs
