@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+"""v1.10.0 OTA 自愈 + 注入加固回归测试（R2/L4）。
+全部在临时目录中运行。运行: python tests/test_selfheal.py
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+_TMP = tempfile.mkdtemp(prefix="vw-heal-test-")
+os.environ["VW_APP_DIR"] = os.path.join(_TMP, "app")
+os.environ["VW_WWW_DIR"] = os.path.join(_TMP, "www")
+os.environ["VW_WHITELIST_FILE"] = os.path.join(_TMP, "whitelist-macs.txt")
+os.environ["VW_ROCEOS_DB"] = os.path.join(_TMP, "nonexistent.db")
+os.environ["VW_PORT"] = "18687"
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import server  # noqa: E402
+
+APP = os.environ["VW_APP_DIR"]
+WWW = os.environ["VW_WWW_DIR"]
+VIDEOS = os.path.join(APP, "videos")
+os.makedirs(VIDEOS, exist_ok=True)
+os.makedirs(WWW, exist_ok=True)
+with open(os.path.join(VIDEOS, "clip.mp4"), "wb") as f:
+    f.write(b"\x00" * 16)
+
+ORIGINAL = ("<html><head><title>RoceOS</title></head>"
+            "<body><div id='root'></div></body></html>")
+ORIGINAL_ATTR = ("<html><head></head>"
+                 "<body class=\"dark\" data-theme=\"night\"><div id='root'></div></body></html>")
+OTA_NEW = ("<html><head><title>RoceOS v2</title>"
+           "<script src=\"/assets/index-NEWHASH.js\"></script></head>"
+           "<body class=\"updated\"><div id='root'></div></body></html>")
+
+
+def legacy_inject(original):
+    """复刻 v1.9.0 的无标记注入形态，用于兼容性测试。"""
+    css = ("<style>\n      html, body { margin: 0; padding: 0; background: #000 !important; }\n"
+           "      #video-bg { position: fixed; opacity: 1.0; }\n    </style>")
+    video = ('<video id="video-bg" src="/assets/wallpapers/clip.mp4" autoplay muted loop playsinline></video>')
+    script = ("<script>\n(function() {\n  var API_BASE = 'http://' + window.location.hostname + ':8686';\n"
+              "  function checkWallpaper() { fetch(API_BASE + '/api/status'); }\n"
+              "  checkWallpaper();\n  setInterval(checkWallpaper, 1000);\n})();\n</script>")
+    html = original.replace('</head>', css + '\n  </head>')
+    html = html.replace('<body>', '<body>\n    ' + video + '\n    ' + script, 1)
+    return html
+
+
+class SelfHealTestBase(unittest.TestCase):
+    def setUp(self):
+        self._orig_symlink = server.ensure_symlink
+        server.ensure_symlink = lambda: None  # Windows 符号链接权限问题，与本测试无关
+        for p in (server.INDEX_FILE, server.BACKUP_FILE, server.GLOBAL_CONFIG_FILE):
+            if os.path.exists(p):
+                os.remove(p)
+        cfg = os.path.join(VIDEOS, ".video-wallpaper-config.json")
+        if os.path.exists(cfg):
+            os.remove(cfg)
+        self.write_index(ORIGINAL)
+
+    def tearDown(self):
+        server.ensure_symlink = self._orig_symlink
+
+    def write_index(self, content):
+        with open(server.INDEX_FILE, "w", encoding="utf-8") as f:
+            f.write(content)
+
+    def read_index(self):
+        with open(server.INDEX_FILE, encoding="utf-8") as f:
+            return f.read()
+
+    def read_backup(self):
+        with open(server.BACKUP_FILE, encoding="utf-8") as f:
+            return f.read()
+
+
+class TestInjectionHardening(SelfHealTestBase):
+    def test_enable_injects_once_with_markers(self):
+        self.assertTrue(server.enable_wallpaper())
+        html = self.read_index()
+        self.assertEqual(html.count('id="video-bg"'), 1)
+        self.assertIn(server.INJECT_START, html)
+        self.assertIn(server.INJECT_END, html)
+        self.assertEqual(self.read_backup(), ORIGINAL)
+
+    def test_re_enable_is_idempotent(self):
+        server.enable_wallpaper()
+        server.enable_wallpaper()
+        server.enable_wallpaper()
+        self.assertEqual(self.read_index().count('id="video-bg"'), 1)
+
+    def test_body_with_attributes(self):
+        self.write_index(ORIGINAL_ATTR)
+        self.assertTrue(server.enable_wallpaper())
+        html = self.read_index()
+        self.assertIn('<body class="dark" data-theme="night">', html)
+        self.assertEqual(html.count('id="video-bg"'), 1)
+
+    def test_no_backup_legacy_no_double_injection(self):
+        # v1.9.0 旧注入 + 备份缺失：旧代码会把已注入页面当原始页面再注入一次
+        self.write_index(legacy_inject(ORIGINAL))
+        self.assertTrue(server.enable_wallpaper())
+        html = self.read_index()
+        self.assertEqual(html.count('id="video-bg"'), 1)
+        self.assertEqual(html.count('checkWallpaper();'), 1)
+        self.assertNotIn('id="video-bg"', self.read_backup())
+
+    def test_strip_legacy_restores_original(self):
+        self.assertEqual(server._strip_injection(legacy_inject(ORIGINAL)), ORIGINAL)
+
+    def test_strip_new_restores_original(self):
+        server.enable_wallpaper()
+        self.assertEqual(server._strip_injection(self.read_index()), ORIGINAL)
+
+    def test_disable_without_backup_strips(self):
+        server.enable_wallpaper()
+        os.remove(server.BACKUP_FILE)
+        self.assertTrue(server.disable_wallpaper())
+        self.assertEqual(self.read_index(), ORIGINAL)
+        self.assertFalse(server.load_config()["enabled"])
+
+    def test_disable_legacy_without_backup_strips(self):
+        self.write_index(legacy_inject(ORIGINAL))
+        self.assertTrue(server.disable_wallpaper())
+        self.assertEqual(self.read_index(), ORIGINAL)
+
+    def test_no_body_tag_does_not_corrupt(self):
+        bad = "<html><head></head><div>no body tag</div></html>"
+        self.write_index(bad)
+        self.assertFalse(server.enable_wallpaper())
+        self.assertEqual(self.read_index(), bad)
+
+
+class TestWatchdog(SelfHealTestBase):
+    def test_ota_overwrite_auto_reinject(self):
+        server.enable_wallpaper()
+        # 模拟 OTA：index.html 被系统更新覆盖为全新页面（注入丢失）
+        self.write_index(OTA_NEW)
+        self.assertFalse(server.is_enabled())
+        self.assertTrue(server.watchdog_once())
+        html = self.read_index()
+        self.assertIn('id="video-bg"', html)
+        self.assertIn('index-NEWHASH.js', html)  # 新版页面内容保留
+        self.assertEqual(html.count('id="video-bg"'), 1)
+        # 备份应更新为 OTA 后的新原始页面，而不是旧版
+        self.assertEqual(self.read_backup(), OTA_NEW)
+
+    def test_watchdog_noop_when_disabled(self):
+        self.write_index(OTA_NEW)
+        self.assertFalse(server.watchdog_once())
+        self.assertEqual(self.read_index(), OTA_NEW)
+
+    def test_watchdog_noop_when_healthy(self):
+        server.enable_wallpaper()
+        before = self.read_index()
+        self.assertFalse(server.watchdog_once())
+        self.assertEqual(self.read_index(), before)
+
+    def test_watchdog_heals_after_repeated_ota(self):
+        server.enable_wallpaper()
+        for i in range(3):
+            self.write_index(OTA_NEW.replace("v2", "v%d" % (i + 2)))
+            self.assertTrue(server.watchdog_once())
+            self.assertEqual(self.read_index().count('id="video-bg"'), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

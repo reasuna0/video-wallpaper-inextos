@@ -12,7 +12,7 @@ import sqlite3
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
-VERSION = "1.9.1"
+VERSION = "1.10.0"
 
 # 路径/端口支持环境变量覆盖（默认值与历史版本一致），便于隔离的 dev 实例与自动化测试
 WWW_DIR = os.environ.get("VW_WWW_DIR", "/opt/roceos/www")
@@ -372,6 +372,30 @@ def is_enabled():
         return 'id="video-bg"' in f.read()
 
 
+# 注入内容用显式标记包裹，便于可靠地剥离/重注入（OTA 自愈的基础）
+INJECT_START = "<!-- video-wallpaper:start -->"
+INJECT_END = "<!-- video-wallpaper:end -->"
+INJECT_STYLE_ID = "video-wallpaper-style"
+_INJECT_LOCK = threading.RLock()
+
+
+def _strip_injection(html):
+    """从 index.html 内容中剥离壁纸注入，恢复原始页面。
+    兼容两种形态：v1.10+ 的标记包裹注入，以及 v1.9.x 的无标记旧注入。"""
+    # 1) 新格式：标记块 + 带 id 的 style
+    html = re.sub(r'[ \t\r\n]*' + re.escape(INJECT_START) + r'.*?' + re.escape(INJECT_END),
+                  '', html, flags=re.S)
+    html = re.sub(r'[ \t]*<style id="' + INJECT_STYLE_ID + r'">.*?</style>\s*',
+                  '', html, flags=re.S)
+    # 2) 旧格式（无标记）：video 标签、含 checkWallpaper 的轮询脚本、含 #video-bg 的 style
+    html = re.sub(r'[ \t\r\n]*<video id="video-bg"[^>]*>\s*</video>\s*', '', html)
+    html = re.sub(r'[ \t\r\n]*<script>(?:(?!</script>)[\s\S])*?checkWallpaper[\s\S]*?</script>\s*',
+                  '', html)
+    html = re.sub(r'[ \t\r\n]*<style>(?:(?!</style>)[\s\S])*?#video-bg\s*\{[\s\S]*?</style>\s*',
+                  '', html)
+    return html
+
+
 def get_thumb_dir():
     return os.path.join(get_video_dir(), ".thumbs")
 
@@ -484,40 +508,47 @@ def ensure_symlink():
 
 
 def enable_wallpaper(video=None, opacity=None, muted=None):
-    config = load_config()
-    if video:
-        config["video"] = video
-    if opacity is not None:
-        config["opacity"] = opacity
-    if muted is not None:
-        config["muted"] = bool(muted)
-    if not config.get("video") or not os.path.exists(os.path.join(get_video_dir(), config["video"])):
-        videos = list_videos()
-        if videos:
-            config["video"] = videos[0]["name"]
-        else:
+    with _INJECT_LOCK:
+        config = load_config()
+        if video:
+            config["video"] = video
+        if opacity is not None:
+            config["opacity"] = opacity
+        if muted is not None:
+            config["muted"] = bool(muted)
+        if not config.get("video") or not os.path.exists(os.path.join(get_video_dir(), config["video"])):
+            videos = list_videos()
+            if videos:
+                config["video"] = videos[0]["name"]
+            else:
+                return False
+        if not os.path.exists(INDEX_FILE):
             return False
-    config["enabled"] = True
-    save_config(config)
+        config["enabled"] = True
+        save_config(config)
 
-    # Get original index.html content
-    if is_enabled():
-        # Already modified, restore from backup
-        if os.path.exists(BACKUP_FILE):
-            with open(BACKUP_FILE, 'r', encoding='utf-8') as f:
-                original = f.read()
-        else:
-            with open(INDEX_FILE, 'r', encoding='utf-8') as f:
-                original = f.read()
-    else:
-        # Fresh original, back it up
+        # 取得原始 index.html 内容
         with open(INDEX_FILE, 'r', encoding='utf-8') as f:
-            original = f.read()
-        shutil.copy2(INDEX_FILE, BACKUP_FILE)
+            current = f.read()
+        if is_enabled():
+            # 已注入：优先用备份恢复原始页面
+            if os.path.exists(BACKUP_FILE):
+                with open(BACKUP_FILE, 'r', encoding='utf-8') as f:
+                    original = f.read()
+            else:
+                # 备份缺失：从当前内容剥离旧注入来恢复原始页面，
+                # 绝不能把已注入的内容当原始页面再注入一次（双重注入）
+                original = _strip_injection(current)
+                with open(BACKUP_FILE, 'w', encoding='utf-8') as f:
+                    f.write(original)
+        else:
+            # 未注入的全新原始页面（含 OTA 更新后的新页面），备份之
+            original = current
+            shutil.copy2(INDEX_FILE, BACKUP_FILE)
 
-    # Build CSS
-    opacity_val = config.get("opacity", 1.0)
-    css = f"""<style>
+        # Build CSS
+        opacity_val = config.get("opacity", 1.0)
+        css = f"""<style id="{INJECT_STYLE_ID}">
       html, body {{ margin: 0; padding: 0; background: #000 !important; }}
       #video-bg {{ position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; object-fit: cover; z-index: 0; opacity: {opacity_val}; pointer-events: none; }}
       #root {{ position: relative; z-index: 1; min-height: 100vh; background: transparent !important; }}
@@ -527,12 +558,12 @@ def enable_wallpaper(video=None, opacity=None, muted=None):
       #root .fixed.inset-0.-z-10.overflow-hidden, #root [class*="-z-10"][class*="overflow-hidden"] {{ display: none !important; }}
     </style>"""
 
-    # Build video tag + 实时轮询脚本
-    muted_attr = "muted" if config.get("muted", True) else ""
-    video_tag = f'<video id="video-bg" src="/{SYMLINK_NAME}/{quote(config["video"])}" autoplay {muted_attr} loop playsinline></video>'
-    # 实时更新脚本：每1秒轮询，视频变化时自动切换，无需刷新页面
-    # 注意：必须用完整地址，因为壁纸页面在路由器主站(80端口)，而API在8686端口
-    live_update_script = """<script>
+        # Build video tag + 实时轮询脚本
+        muted_attr = "muted" if config.get("muted", True) else ""
+        video_tag = f'<video id="video-bg" src="/{SYMLINK_NAME}/{quote(config["video"])}" autoplay {muted_attr} loop playsinline></video>'
+        # 实时更新脚本：每1秒轮询，视频变化时自动切换，无需刷新页面
+        # 注意：必须用完整地址，因为壁纸页面在路由器主站(80端口)，而API在8686端口
+        live_update_script = """<script>
 (function() {
   var API_BASE = 'http://' + window.location.hostname + ':8686';
   var curVideo = null; // 记住当前已加载的视频，只有视频切换时才重载，避免 src 编码差异导致每秒重载
@@ -566,24 +597,39 @@ def enable_wallpaper(video=None, opacity=None, muted=None):
 })();
 </script>"""
 
-    # Inject CSS before </head>
-    html = original.replace('</head>', css + '\n  </head>')
-    # Inject video + live update script after <body>
-    html = html.replace('<body>', '<body>\n    ' + video_tag + '\n    ' + live_update_script, 1)
+        # Inject CSS before </head>
+        html = original.replace('</head>', css + '\n  </head>', 1)
+        # Inject video + live update script after <body>（兼容带属性的 <body class=...>）
+        m = re.search(r'<body(?:\s[^>]*)?>', html, re.I)
+        if not m:
+            # 找不到 body 标签：不写坏页面，保留原样
+            print("[video-wallpaper] no <body> tag found in index.html, injection skipped", flush=True)
+            return False
+        block = ('\n    ' + INJECT_START + '\n    ' + video_tag + '\n    '
+                 + live_update_script + '\n    ' + INJECT_END)
+        html = html[:m.end()] + block + html[m.end():]
 
-    with open(INDEX_FILE, 'w', encoding='utf-8') as f:
-        f.write(html)
-    return True
+        with open(INDEX_FILE, 'w', encoding='utf-8') as f:
+            f.write(html)
+        return True
 
 
 def disable_wallpaper():
-    config = load_config()
-    config["enabled"] = False
-    save_config(config)
-    if os.path.exists(BACKUP_FILE):
-        shutil.copy2(BACKUP_FILE, INDEX_FILE)
-        return True
-    return False
+    with _INJECT_LOCK:
+        config = load_config()
+        config["enabled"] = False
+        save_config(config)
+        if os.path.exists(BACKUP_FILE):
+            shutil.copy2(BACKUP_FILE, INDEX_FILE)
+            return True
+        if os.path.exists(INDEX_FILE) and is_enabled():
+            # 无备份时直接剥离注入恢复，而不是放任不管
+            with open(INDEX_FILE, 'r', encoding='utf-8') as f:
+                html = _strip_injection(f.read())
+            with open(INDEX_FILE, 'w', encoding='utf-8') as f:
+                f.write(html)
+            return True
+        return False
 
 
 def delete_video(video_name):
@@ -1627,11 +1673,39 @@ def register_app_icon():
         print("Failed to register app icon:", e)
 
 
+WATCHDOG_INTERVAL = int(os.environ.get("VW_WATCHDOG_INTERVAL", "30"))
+
+
+def watchdog_once():
+    """单轮自愈检查（供测试直接调用）。返回本轮是否执行了修复。
+    场景：iNextOS OTA 更新覆盖了 index.html / 删掉了 assets/wallpapers 符号链接，
+    配置里 enabled=True 但注入已丢失 → 自动重新注入，无需用户手动再点 Enable。"""
+    repaired = False
+    try:
+        ensure_symlink()
+        config = load_config()
+        if config.get("enabled") and os.path.exists(INDEX_FILE) and not is_enabled():
+            print("[video-wallpaper] injection missing (system update?), re-injecting", flush=True)
+            if enable_wallpaper():
+                repaired = True
+    except Exception as e:
+        print("[video-wallpaper] watchdog error:", e, flush=True)
+    return repaired
+
+
+def watchdog_loop():
+    while True:
+        time.sleep(WATCHDOG_INTERVAL)
+        watchdog_once()
+
+
 def main():
     ensure_symlink()
     register_app_icon()
+    watchdog_once()  # 启动即自检：上次停机期间若发生 OTA，立刻恢复壁纸
+    threading.Thread(target=watchdog_loop, daemon=True).start()
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
-    print("Video Wallpaper Manager started on port " + str(PORT))
+    print("Video Wallpaper Manager v" + VERSION + " started on port " + str(PORT))
     server.serve_forever()
 
 

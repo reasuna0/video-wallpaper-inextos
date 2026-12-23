@@ -1,3 +1,42 @@
+## v1.10.0 更新说明 / Changelog
+
+**新功能 / New Features:**
+
+1. **系统更新自愈（真正落地）**：新增 watchdog 守护线程，每 30 秒自检一次（`VW_WATCHDOG_INTERVAL` 可调）。iNextOS 系统更新覆盖 `index.html` 或清掉 `assets/wallpapers` 符号链接后，只要配置仍是启用状态，壁纸会自动重新注入，无需再手动点 Enable；服务启动时也会立即自检一次。
+2. **注入标记化**：注入内容用 `<!-- video-wallpaper:start/end -->` 标记包裹，CSS 带 `id="video-wallpaper-style"`，可被精确剥离与重注入。
+
+**修复 / Bug Fixes:**
+
+3. **修复双重注入**：`index.html.bak` 缺失时，旧版会把已注入的页面当作原始页面再注入一次；现在会先剥离旧注入（兼容 v1.9.x 无标记格式）恢复原始页面并重建备份。
+4. **修复带属性 body 注入失效**：`<body>` 改为正则匹配，OTA 后即使变成 `<body class="...">` 也能正常注入；找不到 body 标签时拒绝写入，避免产出坏页面。
+5. **Disable 无备份也能恢复**：备份缺失时直接剥离注入还原页面，不再静默失败。
+6. 注入/还原操作加锁，避免并发 Enable/Disable 与 watchdog 互相竞争。
+
+**测试 / Tests:** 新增 `tests/test_selfheal.py`（13 项：幂等注入、旧格式兼容、OTA 覆盖自愈、备份更新等）。
+
+**升级步骤 / Upgrade:** 重新解压安装包 → `bash install.sh` → 重启容器后 watchdog 自动接管。
+
+---
+
+## v1.9.1 更新说明 / Changelog
+
+**安全修复 / Security Fixes:**
+
+1. **存储型 XSS**：视频文件名/目录名拼入 `innerHTML` 前统一 `escapeHtml` 转义。恶意文件名（如 `<img src=x onerror=...>.mp4`）不再能在管理员浏览器中执行脚本。
+2. **登录限流锁死全员**：限流键改用真实客户端 IP；仅当请求来自本机 nginx 反代（loopback）时才信任 `X-Real-IP`。修复反代后所有人共享 `127.0.0.1` 导致任意人输错 5 次全员被锁的问题，同时直连 8686 伪造该头也无法绕过限流。
+3. **路径注入**：`/api/select`、`/api/enable` 的 video 参数补上 `basename` 校验（与 delete/thumb 一致），拒绝 `../` 穿越经符号链接读取视频目录之外的文件。
+4. **信息泄露收紧**：公开 `/api/status` 只返回壁纸轮询必需的 4 个字段；视频清单与目录路径移到需登录的 `/api/videos`。CORS 从 `*` 收紧为仅允许路由器主站同源主机名（http/https 默认端口）。
+
+**其他 / Other:**
+
+5. 版本号统一由 `VERSION` 常量注入（修复应用图标注册写死 `1.6` 的问题）。
+6. 可测化：`VW_PORT` / `VW_APP_DIR` / `VW_WWW_DIR` / `VW_WHITELIST_FILE` / `VW_ROCEOS_DB` 环境变量可覆盖路径与端口（默认值不变），支持隔离 dev 实例。
+7. 新增 `tests/test_security.py`（15 项回归测试）。
+
+**升级步骤 / Upgrade:** 重新解压安装包 → `bash install.sh`。已启用壁纸无需重新设置。
+
+---
+
 ## v1.9.0 更新说明 / Changelog
 
 **变更 / Changes:**
@@ -77,7 +116,7 @@
 
 Video wallpaper plugin for iNextOS / RoceOS router systems, sets a dynamic video background for the login page.
 
-[![Version](https://img.shields.io/badge/version-v1.9.0-blue)](https://github.com/reasuna0/video-wallpaper-inextos/releases)
+[![Version](https://img.shields.io/badge/version-v1.10.0-blue)](https://github.com/reasuna0/video-wallpaper-inextos/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iNextOS%2FRoceOS-orange)]()
 
@@ -112,12 +151,12 @@ Video wallpaper plugin for iNextOS / RoceOS router systems, sets a dynamic video
 ## 安装 / Installation
 
 ### 中文
-1. 从 [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) 下载最新安装包（`video-wallpaper-inextos-v1.9.0.tar.gz`）
+1. 从 [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) 下载最新安装包（`video-wallpaper-inextos-v1.10.0.tar.gz`）
 2. 将安装包上传到软路由
 3. 解压并安装（安装包是平铺结构，先建目录再解压）：
    ```bash
    mkdir -p /tmp/vw-install && cd /tmp/vw-install
-   tar -xzf video-wallpaper-inextos-v1.9.0.tar.gz
+   tar -xzf video-wallpaper-inextos-v1.10.0.tar.gz
    bash install.sh
    ```
 4. 安装过程中只需设置插件自己的**登录用户名**（直接回车用 `admin`，可用字母、数字和 `_ . -`）和**登录密码**（至少 8 位，输入两次；直接回车则自动随机生成）。这是插件的账号，与 iNextOS 的登录账号无关。安装最后还会问一次 **iNextOS（软路由）的登录账号和密码**，只用于同步应用商店；不想同步就用 `bash install.sh --no-sync`。
@@ -133,12 +172,12 @@ Video wallpaper plugin for iNextOS / RoceOS router systems, sets a dynamic video
 > 若账号或密码输错，iNextOS 会开始要求验证码：脚本会调 `/api/v1/auth/captcha` 把图存成安装目录下的 `captcha.png`，你在 Windows 里打开它、把字符输进来即可继续（共 3 次机会）。
 
 ### English
-1. Download the latest package from [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) (`video-wallpaper-inextos-v1.9.0.tar.gz`)
+1. Download the latest package from [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) (`video-wallpaper-inextos-v1.10.0.tar.gz`)
 2. Upload the package to your router
 3. Extract and install (the tarball is flat, so create a directory first):
    ```bash
    mkdir -p /tmp/vw-install && cd /tmp/vw-install
-   tar -xzf video-wallpaper-inextos-v1.9.0.tar.gz
+   tar -xzf video-wallpaper-inextos-v1.10.0.tar.gz
    bash install.sh
    ```
 4. The installer asks for the plugin's own **login name** (Enter for `admin`; letters, digits and `_ . -` only) and **password** (min 8 chars, entered twice; press Enter to generate a random one). This is the plugin's account, unrelated to your iNextOS login. At the end it also asks once for the **iNextOS (router) login name and password**, used only for the app-store sync; run `bash install.sh --no-sync` if you don't want that.
