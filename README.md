@@ -1,111 +1,3 @@
-## v1.10.0 更新说明 / Changelog
-
-**新功能 / New Features:**
-
-1. **系统更新自愈（真正落地）**：新增 watchdog 守护线程，每 30 秒自检一次（`VW_WATCHDOG_INTERVAL` 可调）。iNextOS 系统更新覆盖 `index.html` 或清掉 `assets/wallpapers` 符号链接后，只要配置仍是启用状态，壁纸会自动重新注入，无需再手动点 Enable；服务启动时也会立即自检一次。
-2. **注入标记化**：注入内容用 `<!-- video-wallpaper:start/end -->` 标记包裹，CSS 带 `id="video-wallpaper-style"`，可被精确剥离与重注入。
-
-**修复 / Bug Fixes:**
-
-3. **修复双重注入**：`index.html.bak` 缺失时，旧版会把已注入的页面当作原始页面再注入一次；现在会先剥离旧注入（兼容 v1.9.x 无标记格式）恢复原始页面并重建备份。
-4. **修复带属性 body 注入失效**：`<body>` 改为正则匹配，OTA 后即使变成 `<body class="...">` 也能正常注入；找不到 body 标签时拒绝写入，避免产出坏页面。
-5. **Disable 无备份也能恢复**：备份缺失时直接剥离注入还原页面，不再静默失败。
-6. 注入/还原操作加锁，避免并发 Enable/Disable 与 watchdog 互相竞争。
-
-**测试 / Tests:** 新增 `tests/test_selfheal.py`（13 项：幂等注入、旧格式兼容、OTA 覆盖自愈、备份更新等）。
-
-**升级步骤 / Upgrade:** 重新解压安装包 → `bash install.sh` → 重启容器后 watchdog 自动接管。
-
----
-
-## v1.9.1 更新说明 / Changelog
-
-**安全修复 / Security Fixes:**
-
-1. **存储型 XSS**：视频文件名/目录名拼入 `innerHTML` 前统一 `escapeHtml` 转义。恶意文件名（如 `<img src=x onerror=...>.mp4`）不再能在管理员浏览器中执行脚本。
-2. **登录限流锁死全员**：限流键改用真实客户端 IP；仅当请求来自本机 nginx 反代（loopback）时才信任 `X-Real-IP`。修复反代后所有人共享 `127.0.0.1` 导致任意人输错 5 次全员被锁的问题，同时直连 8686 伪造该头也无法绕过限流。
-3. **路径注入**：`/api/select`、`/api/enable` 的 video 参数补上 `basename` 校验（与 delete/thumb 一致），拒绝 `../` 穿越经符号链接读取视频目录之外的文件。
-4. **信息泄露收紧**：公开 `/api/status` 只返回壁纸轮询必需的 4 个字段；视频清单与目录路径移到需登录的 `/api/videos`。CORS 从 `*` 收紧为仅允许路由器主站同源主机名（http/https 默认端口）。
-
-**其他 / Other:**
-
-5. 版本号统一由 `VERSION` 常量注入（修复应用图标注册写死 `1.6` 的问题）。
-6. 可测化：`VW_PORT` / `VW_APP_DIR` / `VW_WWW_DIR` / `VW_WHITELIST_FILE` / `VW_ROCEOS_DB` 环境变量可覆盖路径与端口（默认值不变），支持隔离 dev 实例。
-7. 新增 `tests/test_security.py`（15 项回归测试）。
-
-**升级步骤 / Upgrade:** 重新解压安装包 → `bash install.sh`。已启用壁纸无需重新设置。
-
----
-
-## v1.9.0 更新说明 / Changelog
-
-**变更 / Changes:**
-
-1. **账号配置不再内置**：`install.sh` 不写死任何后台账号，首次安装询问插件自己的登录用户名（默认 `admin`，可用字母、数字和 `_ . -`）和密码；已有 `auth.json` 时只提示现有账号、问是否重设。
-   **应用商店同步默认执行**：安装结束询问一次 **iNextOS（软路由）登录账号和密码**（与插件账号无关），仅用于换取一次性 accessToken；失败不中断安装（最多 3 次，登录失败后按提示输入 `captcha.png` 里的验证码），`--no-sync` 可跳过，`ROCEOS_TOKEN` 可直接带 token。
-2. **管理端凭据文件**：`auth.json` 首次启动自动生成，权限 `0600`，写入改为临时文件原子替换，避免半写损坏。
-3. **凭据存储**：PBKDF2-HMAC-SHA256，26 万次迭代，每条记录独立随机盐。
-4. **会话管理**：登录态改为服务端记录过期时间，24 小时自动失效；修改账号后其他设备的登录态立即作废。
-5. **登录保护**：同一 IP 连续 5 次失败后锁定 5 分钟；登录后的跳转地址限制为站内路径。
-6. **统一示例 MAC**：界面占位改用文档保留地址 `aa:bb:cc:dd:ee:ff`。
-
-**其他改进 / Other Changes:**
-
-7. `docker-compose.yml` 采用 `network_mode: host`（`/api/whoami` 读取 ARP 表所必需），挂载仅保留程序目录、`/opt/roceos/www`、`/opt/roceos/data`、`/mnt`、`/tmp`。
-8. 上传接口需登录后调用；单文件上限 10GB，JSON 请求体上限 8MB（超限返回 413）。
-9. 整理 `install.sh` 注释编码，版本号统一由 `VERSION` 变量注入。
-10. 仓库根目录补充 `LICENSE`（MIT）与 `.gitignore`。
-
-**升级步骤 / Upgrade:** 重新解压安装包 → `bash install.sh` → `docker logs video-wallpaper` 查看初始管理凭据。
-
----
-
-## v1.8.0 更新说明 / Changelog
-
-**新功能 / New Features:**
-1. **MAC 白名单壁纸逻辑**：白名单内的 MAC 地址访问时显示视频壁纸，其他设备显示风景图。不再按内网/公网 IP 判断，纯 MAC 判断，无论用内网 IP 还是域名访问都一致。
-2. **白名单管理页面**：访问 `/admin/whitelist` 可查看当前连接设备的 IP/MAC、白名单状态，并手动添加/删除 MAC。
-3. **管理端登录验证**：所有管理页面和 API 需要登录。登录页 `/login`，修改密码 `/settings`。Cookie 会话认证（24小时有效期）。初始账号在首次启动时随机生成，见 `docker logs video-wallpaper`。
-4. **公开 API（免认证）**：`/api/status`、`/api/videos`、`/api/whoami`、`/api/thumb` 供主页面壁纸轮询使用，无需登录。
-5. **whoami 接口**：通过 `/proc/net/arp` 查询客户端 MAC，需配合 nginx 反代 `X-Real-IP` 和 `network_mode: host`。
-
-**部署注意：**
-- 需要 `network_mode: host` 才能读取宿主机 ARP 表
-- nginx 需加 `location = /api/whoami { proxy_pass http://127.0.0.1:8686; proxy_set_header X-Real-IP $remote_addr; }`
-- 白名单文件：`/opt/roceos/whitelist-macs.txt`（每行一个 MAC）
-- 凭据文件：`/opt/video-wallpaper/auth.json`（首次运行自动生成随机口令）
-
----
-
-## v1.7.5 更新说明 / Changelog
-
-**修复 / Bug Fixes:**
-1. **修复登录页视频壁纸不显示（视频每秒重载、永远播不出画面）**：静态 `<video>` 的 src 用 Python `quote()` 编码（括号转义为 `%28%29`），而页面 1 秒轮询脚本用 JS `encodeURIComponent`（括号不编码），两者比较恒不相等，导致每秒触发一次 `video.load()` 重载，视频永远加载不出画面。改为记忆变量 `curVideo`，仅当配置的视频路径真正变化时才重载视频。
-2. **修复视频壁纸被登录页渐变背景遮挡**：登录页 `#root` 创建独立层叠上下文盖住视频层，且内部登录背景组件（不透明蓝渐变 + 山形波浪）完全遮住视频。新增 CSS 规则隐藏该渐变背景层，让视频壁纸完整透出。
-
-**升级后请重启 video-wallpaper 容器，刷新一次登录页即可看到视频壁纸（页面已禁用缓存）。**
-
----
-## v1.7.4 更新说明 / Changelog
-
-**修复 / Bug Fixes:**
-1. **修复服务器假死无法访问**：原单线程 HTTPServer 被慢速连接（Slowloris 式攻击）卡死，页面打不开；改用多线程 `ThreadingHTTPServer` 并增加 30 秒请求超时，扫描/慢连接不再影响正常访问
-
-**之前版本的视频需要手动刷新一次页面触发缩略图重新生成。**
-
----
-
-## v1.7.3 更新说明 / Changelog
-
-**修复 / Bug Fixes:**
-1. 修复缩略图生成失败问题：ffmpeg 参数 `-noaccurate_seek` 位置错误，导致所有新上传视频无法生成缩略图
-2. 修复特殊字符文件名（如 `#`）无法播放的问题：视频 URL 未做编码，`#` 被浏览器当作锚点截断
-3. 缩略图 URL 增加 URL 编码，支持中文、空格、特殊字符文件名
-
-**之前版本的视频需要手动刷新一次页面触发缩略图重新生成。**
-
----
-
 # 视频壁纸插件 / Video Wallpaper Plugin
 
 针对 iNextOS 软路由系统的视频壁纸插件，为登录页面设置动态视频背景。
@@ -209,7 +101,7 @@ Video wallpaper plugin for iNextOS / RoceOS router systems, sets a dynamic video
   | `ROCEOS_ADMIN_PASS` | 空 | iNextOS 后台口令；设为空则安装时交互输入 |
   | `ROCEOS_TOKEN` | 空 | 直接给一个后台 accessToken 做同步，跳过账号密码与验证码 |
 
-- **开放 API 提醒**：`/api/status`、`/api/videos`、`/api/whoami`、`/api/thumb` 免认证，仅暴露壁纸列表与文件读取，不涉及管理操作。
+- **开放 API 提醒**：`/api/status`（仅壁纸状态 4 字段）、`/api/whoami`、`/api/thumb` 免认证，供登录页壁纸轮询使用；视频清单 `/api/videos` 与所有管理操作均需登录。
 
 ---
 
@@ -255,8 +147,8 @@ bash uninstall.sh
 - 首次安装需要构建 Docker 镜像（约 1-2 分钟）/ First install builds a Docker image (~1-2 minutes)
 - 视频文件最大支持 10GB / Max file size: 10GB
 - 转码过程中会显示进度条，失败自动删除原文件并提示 / Transcoding shows progress bar; failed files are auto-deleted
-- 系统更新后壁纸配置自动保留 / Wallpaper config persists after system updates
-- 重新安装或更新后，需先 Disable 再 Enable 一次壁纸，让新脚本注入 / After reinstall/update, Disable then Enable once to inject new scripts
+- 系统更新后壁纸自动恢复（watchdog 自愈），无需重新设置 / Wallpaper auto-recovers after system updates (watchdog self-healing)
+- v1.10.0 起升级无需重新 Enable：旧注入自动兼容，系统更新覆盖页面后也会自动重注入 / Since v1.10.0 no re-Enable needed after upgrade or OTA
 - 容器使用 `network_mode: host`，端口 8686 直接由宿主提供 / The container uses host networking, port 8686 is served by the host
 
 ---
@@ -284,6 +176,12 @@ bash uninstall.sh
 │  └───────────────────────────────────┘  │
 └─────────────────────────────────────────┘
 ```
+
+---
+
+## 更新日志 / Changelog
+
+各版本的详细更新内容统一发布在 [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases)，README 不再罗列。
 
 ---
 
