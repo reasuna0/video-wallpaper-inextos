@@ -385,13 +385,13 @@ def _strip_injection(html):
     # 1) 新格式：标记块 + 带 id 的 style
     html = re.sub(r'[ \t\r\n]*' + re.escape(INJECT_START) + r'.*?' + re.escape(INJECT_END),
                   '', html, flags=re.S)
-    html = re.sub(r'[ \t]*<style id="' + INJECT_STYLE_ID + r'">.*?</style>\s*',
+    html = re.sub(r'<style id="' + INJECT_STYLE_ID + r'">.*?</style>\s*',
                   '', html, flags=re.S)
     # 2) 旧格式（无标记）：video 标签、含 checkWallpaper 的轮询脚本、含 #video-bg 的 style
     html = re.sub(r'[ \t\r\n]*<video id="video-bg"[^>]*>\s*</video>\s*', '', html)
     html = re.sub(r'[ \t\r\n]*<script>(?:(?!</script>)[\s\S])*?checkWallpaper[\s\S]*?</script>',
                   '', html)
-    html = re.sub(r'[ \t\r\n]*<style>(?:(?!</style>)[\s\S])*?#video-bg\s*\{[\s\S]*?</style>\s*',
+    html = re.sub(r'<style>(?:(?!</style>)[\s\S])*?#video-bg\s*\{[\s\S]*?</style>\s*',
                   '', html)
     return html
 
