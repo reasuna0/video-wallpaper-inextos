@@ -12,12 +12,17 @@ import sqlite3
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
-WWW_DIR = "/opt/roceos/www"
+VERSION = "1.9.1"
+
+# 路径/端口支持环境变量覆盖（默认值与历史版本一致），便于隔离的 dev 实例与自动化测试
+WWW_DIR = os.environ.get("VW_WWW_DIR", "/opt/roceos/www")
 INDEX_FILE = os.path.join(WWW_DIR, "index.html")
 BACKUP_FILE = os.path.join(WWW_DIR, "index.html.bak")
-DEFAULT_VIDEO_DIR = "/opt/video-wallpaper/videos"
-APP_DIR = "/opt/video-wallpaper"
+APP_DIR = os.environ.get("VW_APP_DIR", "/opt/video-wallpaper")
+DEFAULT_VIDEO_DIR = os.path.join(APP_DIR, "videos")
 GLOBAL_CONFIG_FILE = os.path.join(APP_DIR, "config.json")
+WHITELIST_FILE = os.environ.get("VW_WHITELIST_FILE", "/opt/roceos/whitelist-macs.txt")
+ROCEOS_DB = os.environ.get("VW_ROCEOS_DB", "/opt/roceos/data/roceos.db")
 
 def get_video_dir():
     config = load_global_config()
@@ -116,7 +121,7 @@ load();
 
 import hashlib, secrets, json as _json
 
-AUTH_FILE = "/opt/video-wallpaper/auth.json"
+AUTH_FILE = os.path.join(APP_DIR, "auth.json")
 PBKDF2_ROUNDS = 260000
 SESSION_TTL = 86400
 SESSIONS = {}                 # token -> 过期时间戳
@@ -315,7 +320,7 @@ function save(){
 }
 </script></body></html>"""
 
-PORT = 8686
+PORT = int(os.environ.get("VW_PORT", "8686"))
 
 VIDEO_BG_TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -583,7 +588,10 @@ def disable_wallpaper():
 
 def delete_video(video_name):
     """Delete a video file. If it's the current video, switch to another or disable."""
-    filepath = os.path.join(get_video_dir(), os.path.basename(video_name))
+    video_name = os.path.basename(video_name) if isinstance(video_name, str) else ''
+    if not video_name:
+        return False, "No video specified"
+    filepath = os.path.join(get_video_dir(), video_name)
     if not os.path.exists(filepath):
         return False, "Video not found"
 
@@ -614,14 +622,41 @@ def delete_video(video_name):
     return True, "Deleted: " + video_name
 
 
+def _cors_allowed_origin(headers):
+    """只允许路由器主站（与 API 同主机名的 http/https 默认端口）跨域读取公开端点。
+    管理端页面与 API 同源，不需要 CORS；拒绝任意第三方 Origin，避免公开端点被外站脚本读取。"""
+    origin = headers.get('Origin')
+    if not origin:
+        return None
+    host = headers.get('Host', '')
+    hostname = host.split(':')[0].strip().lower()
+    if not hostname:
+        return None
+    if origin in ('http://' + hostname, 'https://' + hostname):
+        return origin
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
     def end_headers(self):
-        # 添加 CORS 头，允许路由器主页面(80端口)跨域请求
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+        # CORS：仅放行路由器主站来源（壁纸轮询脚本跨端口访问公开端点用）
+        origin = _cors_allowed_origin(self.headers)
+        if origin:
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type')
         super().end_headers()
+
+    def _client_ip(self):
+        """取真实客户端 IP。仅当请求来自本机 nginx 反代（loopback）时才信任 X-Real-IP，
+        直连 8686 的客户端伪造该头无效——否则可绕过登录限流或冒充他人 MAC。"""
+        if self.client_address[0] in ('127.0.0.1', '::1'):
+            rip = (self.headers.get('X-Real-IP') or '').strip()
+            if rip:
+                return rip
+        return self.client_address[0]
 
     def do_OPTIONS(self):
         # 处理 CORS 预检请求
@@ -648,25 +683,21 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         # 公开端点（壁纸判断用，不需要登录）
         if path == '/api/whoami':
-            client_ip = self.headers.get('X-Real-IP') or self.client_address[0]
+            client_ip = self._client_ip()
             mac = self._lookup_mac(client_ip)
             wl = self._read_whitelist()
             self.send_json({"ip": client_ip, "mac": mac, "whitelisted": bool(mac and mac in wl)})
             return
-        # 公开端点：主页面壁纸轮询需要
+        # 公开端点：主页面壁纸轮询只需要这四个字段。
+        # 视频清单/目录路径属于管理信息，移到登录后的 /api/videos，避免泄露给未认证访问者。
         if path == '/api/status':
             config = load_config()
             self.send_json({
                 "enabled": is_enabled(),
                 "video": config.get("video", ""),
                 "opacity": config.get("opacity", 1.0),
-                "muted": config.get("muted", True),
-                "video_dir": get_video_dir(),
-                "videos": list_videos()
+                "muted": config.get("muted", True)
             })
-            return
-        if path == '/api/videos':
-            self.send_json({"videos": list_videos()})
             return
         # 登录页和静态资源不需要认证
         if path in ('/login', '/favicon.svg'):
@@ -692,18 +723,9 @@ class Handler(BaseHTTPRequestHandler):
                 "filename": transcode_state["filename"],
                 "error": transcode_state["error"]
             })
-        elif path == '/api/status':
-            config = load_config()
-            self.send_json({
-                "enabled": is_enabled(),
-                "video": config.get("video", ""),
-                "opacity": config.get("opacity", 1.0),
-                "muted": config.get("muted", True),
-                "video_dir": get_video_dir(),
-                "videos": list_videos()
-            })
         elif path == '/api/videos':
-            self.send_json({"videos": list_videos()})
+            # 管理端专用（需登录）：视频清单 + 当前视频目录
+            self.send_json({"videos": list_videos(), "video_dir": get_video_dir()})
         elif path == '/api/thumb':
             from urllib.parse import parse_qs
             parsed = urlparse(self.path)
@@ -729,8 +751,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"error": "no thumbnail"}, 404)
         elif path == '/api/whoami':
             # 返回当前客户端 IP 对应的 MAC 和白名单状态
-            # 优先用 nginx 反代传来的真实 IP
-            client_ip = self.headers.get('X-Real-IP') or self.client_address[0]
+            # 优先用 nginx 反代传来的真实 IP（仅 loopback 来源可信，见 _client_ip）
+            client_ip = self._client_ip()
             mac = self._lookup_mac(client_ip)
             wl = self._read_whitelist()
             self.send_json({"ip": client_ip, "mac": mac, "whitelisted": bool(mac and mac in wl)})
@@ -757,7 +779,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _read_whitelist(self):
-        wl_file = "/opt/roceos/whitelist-macs.txt"
+        wl_file = WHITELIST_FILE
         macs = []
         try:
             with open(wl_file, "r") as f:
@@ -769,7 +791,7 @@ class Handler(BaseHTTPRequestHandler):
         return macs
 
     def _write_whitelist(self, macs):
-        wl_file = "/opt/roceos/whitelist-macs.txt"
+        wl_file = WHITELIST_FILE
         lines = ["# 白名单 MAC 列表（每行一个，# 开头为注释）", "# 由视频壁纸管理页面维护"]
         lines.extend(sorted(macs))
         with open(wl_file, "w") as f:
@@ -789,7 +811,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == '/api/login':
             from urllib.parse import parse_qs
-            client_ip = self.client_address[0]
+            client_ip = self._client_ip()
             if _login_wait(client_ip):
                 self.send_response(302)
                 self.send_header('Location', '/login?error=1')
@@ -874,6 +896,8 @@ class Handler(BaseHTTPRequestHandler):
             except:
                 data = {}
             video = data.get('video')
+            # 与 /api/select 一致：只接受纯文件名，防止 ../ 穿越经 symlink 读到目录外文件
+            video = os.path.basename(video) if isinstance(video, str) else None
             opacity = data.get('opacity')
             muted = data.get('muted')
             if opacity is not None:
@@ -906,8 +930,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"success": True, "message": "Disabled"})
 
         elif path == '/api/select':
-            data = json.loads(body)
+            try:
+                data = json.loads(body)
+            except:
+                data = {}
             video = data.get('video')
+            # 只允许视频目录内的文件名，拒绝路径穿越（与 delete/thumb 的校验一致）
+            video = os.path.basename(video) if isinstance(video, str) else ''
             if video and os.path.exists(os.path.join(get_video_dir(), video)):
                 config = load_config()
                 config["video"] = video
@@ -1244,9 +1273,20 @@ function formatSize(bytes) {
   if (bytes < 1048576) return (bytes/1024).toFixed(1) + ' KB';
   return (bytes/1048576).toFixed(1) + ' MB';
 }
+// HTML 转义：文件名/目录名来自磁盘，可能包含 <>"' 等字符，
+// 拼进 innerHTML/属性前必须转义，否则恶意文件名可注入脚本（存储型 XSS）
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, function(c) {
+    return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
+  });
+}
 let currentSelectedVideo = '';
 async function loadStatus() {
   const data = await api('/api/status');
+  // 视频清单与目录路径需登录，从管理端专用接口获取
+  const lib = await api('/api/videos');
+  data.videos = lib.videos || [];
+  data.video_dir = lib.video_dir;
   const badge = document.getElementById('statusBadge');
   const enableBtn = document.getElementById('enableBtn');
   const disableBtn = document.getElementById('disableBtn');
@@ -1280,12 +1320,12 @@ async function loadStatus() {
     const item = document.createElement('div');
     item.className = 'video-item' + (v.name === data.video ? ' active' : '');
     const thumbHtml = v.thumb
-      ? `<img class="video-thumb" src="${v.thumb}" alt="${v.name}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
+      ? `<img class="video-thumb" src="${escapeHtml(v.thumb)}" alt="${escapeHtml(v.name)}" loading="lazy" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';">
          <div class="video-thumb-placeholder" style="display:none;">生成中...</div>`
       : '<div class="video-thumb-placeholder">生成中...</div>';
     item.innerHTML = `
       ${thumbHtml}
-      <div class="video-name">${v.name}</div>
+      <div class="video-name">${escapeHtml(v.name)}</div>
       <div class="video-size">${formatSize(v.size)}</div>
     `;
     item.onclick = () => selectVideo(v.name);
@@ -1450,7 +1490,7 @@ async function browseDir(path) {
     div.onmouseover = function() { div.style.background = 'rgba(255,255,255,0.1)'; };
     div.onmouseout = function() { div.style.background = 'transparent'; };
     const icon = item.name === '..' ? '..' : '[DIR]';
-    div.innerHTML = '<span style="font-size:14px; color:#4CAF50; min-width:50px;">' + icon + '</span><span style="font-size:14px;">' + item.name + '</span>';
+    div.innerHTML = '<span style="font-size:14px; color:#4CAF50; min-width:50px;">' + icon + '</span><span style="font-size:14px;">' + escapeHtml(item.name) + '</span>';
     div.onclick = function() { browseDir(item.path); };
     list.appendChild(div);
   });
@@ -1559,7 +1599,7 @@ def run_transcode(src_path, dst_path, filename):
 
 def register_app_icon():
     """Register app icon in iNextOS dashboard"""
-    db_path = "/opt/roceos/data/roceos.db"
+    db_path = ROCEOS_DB
     if not os.path.exists(db_path):
         return
     try:
@@ -1568,9 +1608,9 @@ def register_app_icon():
         cursor.execute("SELECT id FROM installed_apps WHERE app_id='video-wallpaper'")
         if cursor.fetchone():
             cursor.execute("""
-                UPDATE installed_apps SET status='running', updated_at=datetime('now')
+                UPDATE installed_apps SET status='running', version=?, updated_at=datetime('now')
                 WHERE app_id='video-wallpaper'
-            """)
+            """, (VERSION,))
         else:
             cursor.execute("""
                 INSERT INTO installed_apps
@@ -1578,9 +1618,9 @@ def register_app_icon():
                  window_type, webapp_port, webapp_url, created_at, updated_at)
                 VALUES (1, 'video-wallpaper', 'system', 'Video Wallpaper',
                         'https://cdn.jsdelivr.net/gh/walkxcode/dashboard-icons/png/jellyfin.png',
-                        '1.6', 'running', '{}', 'newWindow', 8686, '/',
+                        ?, 'running', '{}', 'newWindow', ?, '/',
                         datetime('now'), datetime('now'))
-            """)
+            """, (VERSION, PORT))
         db.commit()
         db.close()
     except Exception as e:
