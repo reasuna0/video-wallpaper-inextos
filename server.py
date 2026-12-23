@@ -389,7 +389,7 @@ def _strip_injection(html):
                   '', html, flags=re.S)
     # 2) 旧格式（无标记）：video 标签、含 checkWallpaper 的轮询脚本、含 #video-bg 的 style
     html = re.sub(r'[ \t\r\n]*<video id="video-bg"[^>]*>\s*</video>\s*', '', html)
-    html = re.sub(r'[ \t\r\n]*<script>(?:(?!</script>)[\s\S])*?checkWallpaper[\s\S]*?</script>\s*',
+    html = re.sub(r'[ \t\r\n]*<script>(?:(?!</script>)[\s\S])*?checkWallpaper[\s\S]*?</script>',
                   '', html)
     html = re.sub(r'[ \t\r\n]*<style>(?:(?!</style>)[\s\S])*?#video-bg\s*\{[\s\S]*?</style>\s*',
                   '', html)
