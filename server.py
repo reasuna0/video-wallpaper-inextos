@@ -12,7 +12,7 @@ import sqlite3
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 
 # 路径/端口支持环境变量覆盖（默认值与历史版本一致），便于隔离的 dev 实例与自动化测试
 WWW_DIR = os.environ.get("VW_WWW_DIR", "/opt/roceos/www")
@@ -670,7 +670,10 @@ def delete_video(video_name):
 
 def _cors_allowed_origin(headers):
     """只允许路由器主站（与 API 同主机名的 http/https 默认端口）跨域读取公开端点。
-    管理端页面与 API 同源，不需要 CORS；拒绝任意第三方 Origin，避免公开端点被外站脚本读取。"""
+    管理端页面与 API 同源，不需要 CORS；拒绝任意第三方 Origin，避免公开端点被外站脚本读取。
+    headers 可能为 None：畸形请求在解析出 headers 前就会走 send_error → end_headers。"""
+    if headers is None:
+        return None
     origin = headers.get('Origin')
     if not origin:
         return None
@@ -687,7 +690,8 @@ class Handler(BaseHTTPRequestHandler):
     timeout = 30
     def end_headers(self):
         # CORS：仅放行路由器主站来源（壁纸轮询脚本跨端口访问公开端点用）
-        origin = _cors_allowed_origin(self.headers)
+        # getattr 防护：parse_request 失败时 self.headers 尚不存在（公网扫描器畸形请求）
+        origin = _cors_allowed_origin(getattr(self, 'headers', None))
         if origin:
             self.send_header('Access-Control-Allow-Origin', origin)
             self.send_header('Vary', 'Origin')
@@ -1670,10 +1674,10 @@ def register_app_icon():
         db.commit()
         db.close()
     except Exception as e:
-        print("Failed to register app icon:", e)
+        print("Failed to register app icon:", e, flush=True)
 
 
-WATCHDOG_INTERVAL = int(os.environ.get("VW_WATCHDOG_INTERVAL", "30"))
+WATCHDOG_INTERVAL = int(os.environ.get("VW_WATCHDOG_INTERVAL", "10"))
 
 
 def watchdog_once():
@@ -1705,7 +1709,7 @@ def main():
     watchdog_once()  # 启动即自检：上次停机期间若发生 OTA，立刻恢复壁纸
     threading.Thread(target=watchdog_loop, daemon=True).start()
     server = ThreadingHTTPServer(('0.0.0.0', PORT), Handler)
-    print("Video Wallpaper Manager v" + VERSION + " started on port " + str(PORT))
+    print("Video Wallpaper Manager v" + VERSION + " started on port " + str(PORT), flush=True)
     server.serve_forever()
 
 

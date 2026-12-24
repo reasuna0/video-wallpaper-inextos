@@ -3,7 +3,7 @@ set -e
 APP_DIR="/opt/video-wallpaper"
 COMPOSE_DIR="/opt/roceos/apps/video-wallpaper"
 PORT=8686
-VERSION="1.10.0"
+VERSION="1.10.1"
 
 echo "=== Video Wallpaper v${VERSION} Installer ==="
 
@@ -148,7 +148,7 @@ sleep 5
 python3 << 'PYEOF'
 import sqlite3, os, json
 
-VERSION = "1.10.0"
+VERSION = "1.10.1"
 db_path = "/opt/roceos/data/roceos.db"
 if os.path.exists(db_path):
     try:

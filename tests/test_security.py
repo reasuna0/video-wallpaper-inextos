@@ -213,5 +213,36 @@ class TestS1FrontendEscaping(unittest.TestCase):
         self.assertIn("api('/api/videos')", server.FRONTEND)
 
 
+class TestV1101MalformedRequest(unittest.TestCase):
+    """v1.10.1：畸形请求在 parse_request 阶段就 send_error，此时 self.headers 尚不存在，
+    end_headers 里的 CORS 逻辑不得抛 AttributeError（生产日志里公网扫描器反复触发）。"""
+
+    def _bare_handler(self):
+        h = server.Handler.__new__(server.Handler)
+        h.request_version = "HTTP/1.1"
+        h._headers_buffer = []
+        h.wfile = io.BytesIO()
+        # 故意不设置 h.headers，模拟 parse_request 失败现场
+        return h
+
+    def test_end_headers_without_headers_attr(self):
+        h = self._bare_handler()
+        server.Handler.end_headers(h)  # 不应抛异常
+        self.assertNotIn(b"Access-Control-Allow-Origin", h.wfile.getvalue())
+
+    def test_cors_helper_accepts_none(self):
+        self.assertIsNone(server._cors_allowed_origin(None))
+
+    def test_end_headers_with_origin_still_works(self):
+        h = self._bare_handler()
+        h.headers = {"Origin": "http://192.168.100.1", "Host": "192.168.100.1:8686"}
+        server.Handler.end_headers(h)
+        self.assertIn(b"Access-Control-Allow-Origin: http://192.168.100.1",
+                      h.wfile.getvalue())
+
+    def test_watchdog_default_interval(self):
+        self.assertEqual(server.WATCHDOG_INTERVAL, 10)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
