@@ -8,7 +8,7 @@
 
 Video wallpaper plugin for iNextOS / RoceOS router systems, sets a dynamic video background for the login page.
 
-[![Version](https://img.shields.io/badge/version-v1.10.1-blue)](https://github.com/reasuna0/video-wallpaper-inextos/releases)
+[![Version](https://img.shields.io/badge/version-v1.10.2-blue)](https://github.com/reasuna0/video-wallpaper-inextos/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-iNextOS%2FRoceOS-orange)]()
 
@@ -43,12 +43,12 @@ Video wallpaper plugin for iNextOS / RoceOS router systems, sets a dynamic video
 ## 安装 / Installation
 
 ### 中文
-1. 从 [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) 下载最新安装包（`video-wallpaper-inextos-v1.10.1.tar.gz`）
+1. 从 [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) 下载最新安装包（`video-wallpaper-inextos-v1.10.2.tar.gz`）
 2. 将安装包上传到软路由
 3. 解压并安装（安装包是平铺结构，先建目录再解压）：
    ```bash
    mkdir -p /tmp/vw-install && cd /tmp/vw-install
-   tar -xzf video-wallpaper-inextos-v1.10.1.tar.gz
+   tar -xzf video-wallpaper-inextos-v1.10.2.tar.gz
    bash install.sh
    ```
 4. 安装过程中只需设置插件自己的**登录用户名**（直接回车用 `admin`，可用字母、数字和 `_ . -`）和**登录密码**（至少 8 位，输入两次；直接回车则自动随机生成）。这是插件的账号，与 iNextOS 的登录账号无关。安装最后还会问一次 **iNextOS（软路由）的登录账号和密码**，只用于同步应用商店；不想同步就用 `bash install.sh --no-sync`。
@@ -64,12 +64,12 @@ Video wallpaper plugin for iNextOS / RoceOS router systems, sets a dynamic video
 > 若账号或密码输错，iNextOS 会开始要求验证码：脚本会调 `/api/v1/auth/captcha` 把图存成安装目录下的 `captcha.png`，你在 Windows 里打开它、把字符输进来即可继续（共 3 次机会）。
 
 ### English
-1. Download the latest package from [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) (`video-wallpaper-inextos-v1.10.1.tar.gz`)
+1. Download the latest package from [Releases](https://github.com/reasuna0/video-wallpaper-inextos/releases) (`video-wallpaper-inextos-v1.10.2.tar.gz`)
 2. Upload the package to your router
 3. Extract and install (the tarball is flat, so create a directory first):
    ```bash
    mkdir -p /tmp/vw-install && cd /tmp/vw-install
-   tar -xzf video-wallpaper-inextos-v1.10.1.tar.gz
+   tar -xzf video-wallpaper-inextos-v1.10.2.tar.gz
    bash install.sh
    ```
 4. The installer asks for the plugin's own **login name** (Enter for `admin`; letters, digits and `_ . -` only) and **password** (min 8 chars, entered twice; press Enter to generate a random one). This is the plugin's account, unrelated to your iNextOS login. At the end it also asks once for the **iNextOS (router) login name and password**, used only for the app-store sync; run `bash install.sh --no-sync` if you don't want that.

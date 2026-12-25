@@ -12,7 +12,7 @@ import sqlite3
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
-VERSION = "1.10.1"
+VERSION = "1.10.2"
 
 # 路径/端口支持环境变量覆盖（默认值与历史版本一致），便于隔离的 dev 实例与自动化测试
 WWW_DIR = os.environ.get("VW_WWW_DIR", "/opt/roceos/www")
@@ -373,17 +373,28 @@ def is_enabled():
 
 
 # 注入内容用显式标记包裹，便于可靠地剥离/重注入（OTA 自愈的基础）
-INJECT_START = "<!-- video-wallpaper:start -->"
+# 标记带版本号：CSS/脚本升级后，watchdog 发现旧版本注入会自动剥离重注入，
+# 不需要等下一次 OTA 或用户手动 Disable/Enable
+INJECT_VERSION = 2
+INJECT_START = f"<!-- video-wallpaper:start v{INJECT_VERSION} -->"
 INJECT_END = "<!-- video-wallpaper:end -->"
 INJECT_STYLE_ID = "video-wallpaper-style"
 _INJECT_LOCK = threading.RLock()
 
 
+def _injection_version(html):
+    """返回页面中注入的版本号：None=未注入，1=v1.10.x 无版本标记/旧式注入，2+=带版本标记。"""
+    m = re.search(r'<!-- video-wallpaper:start(?:\s+v(\d+))?\s*-->', html)
+    if m:
+        return int(m.group(1)) if m.group(1) else 1
+    return 1 if 'id="video-bg"' in html else None
+
+
 def _strip_injection(html):
     """从 index.html 内容中剥离壁纸注入，恢复原始页面。
-    兼容两种形态：v1.10+ 的标记包裹注入，以及 v1.9.x 的无标记旧注入。"""
-    # 1) 新格式：标记块 + 带 id 的 style
-    html = re.sub(r'[ \t\r\n]*' + re.escape(INJECT_START) + r'.*?' + re.escape(INJECT_END),
+    兼容三种形态：带版本标记（v2+）、无版本标记（v1.10.x）、无标记旧注入（v1.9.x）。"""
+    # 1) 标记块（任意版本）+ 带 id 的 style
+    html = re.sub(r'[ \t\r\n]*<!-- video-wallpaper:start[^>]*-->.*?' + re.escape(INJECT_END),
                   '', html, flags=re.S)
     html = re.sub(r'<style id="' + INJECT_STYLE_ID + r'">.*?</style>\s*',
                   '', html, flags=re.S)
@@ -556,6 +567,10 @@ def enable_wallpaper(video=None, opacity=None, muted=None):
       #root [style*="background-image"] {{ background-image: none !important; }}
       #root [class*="wallpaper"], #root [class*="background"], #root [class*="bg"] {{ background-image: none !important; background-color: transparent !important; }}
       #root .fixed.inset-0.-z-10.overflow-hidden, #root [class*="-z-10"][class*="overflow-hidden"] {{ display: none !important; }}
+      /* iNextOS 2026-12 OTA 新增的原生桌面背景层（不透明，会盖住注入的视频）：
+         结构为 div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0，
+         内含原生壁纸 video/图片/纯色/渐变。整层隐藏，让注入的视频透出来。 */
+      #root div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0 {{ display: none !important; }}
     </style>"""
 
         # Build video tag + 实时轮询脚本
@@ -1682,16 +1697,25 @@ WATCHDOG_INTERVAL = int(os.environ.get("VW_WATCHDOG_INTERVAL", "10"))
 
 def watchdog_once():
     """单轮自愈检查（供测试直接调用）。返回本轮是否执行了修复。
-    场景：iNextOS OTA 更新覆盖了 index.html / 删掉了 assets/wallpapers 符号链接，
-    配置里 enabled=True 但注入已丢失 → 自动重新注入，无需用户手动再点 Enable。"""
+    场景1：iNextOS OTA 更新覆盖了 index.html / 删掉了 assets/wallpapers 符号链接，
+           配置里 enabled=True 但注入已丢失 → 自动重新注入。
+    场景2：注入还在但版本过旧（如 CSS 未适配新 OTA 的原生背景层）→ 自动升级重注入。"""
     repaired = False
     try:
         ensure_symlink()
         config = load_config()
-        if config.get("enabled") and os.path.exists(INDEX_FILE) and not is_enabled():
-            print("[video-wallpaper] injection missing (system update?), re-injecting", flush=True)
-            if enable_wallpaper():
-                repaired = True
+        if config.get("enabled") and os.path.exists(INDEX_FILE):
+            with open(INDEX_FILE, 'r', encoding='utf-8') as f:
+                html = f.read()
+            ver = _injection_version(html)
+            if ver is None:
+                print("[video-wallpaper] injection missing (system update?), re-injecting", flush=True)
+                if enable_wallpaper():
+                    repaired = True
+            elif ver < INJECT_VERSION:
+                print(f"[video-wallpaper] injection outdated (v{ver} < v{INJECT_VERSION}), upgrading", flush=True)
+                if enable_wallpaper():
+                    repaired = True
     except Exception as e:
         print("[video-wallpaper] watchdog error:", e, flush=True)
     return repaired

@@ -165,5 +165,68 @@ class TestWatchdog(SelfHealTestBase):
             self.assertEqual(self.read_index().count('id="video-bg"'), 1)
 
 
+class TestInjectionVersioning(SelfHealTestBase):
+    """v1.10.2：注入带版本号，watchdog 自动升级旧版注入（适配新 OTA 原生背景层）。"""
+
+    def _v1_inject(self, original):
+        """复刻 v1.10.0/v1.10.1 的无版本标记注入形态：
+        用当前 enable 生成注入后，把标记降级为 v1 形态。"""
+        self.write_index(original)
+        server.enable_wallpaper()
+        injected = self.read_index()
+        return injected.replace(server.INJECT_START, "<!-- video-wallpaper:start -->")
+
+    def test_version_detection(self):
+        self.assertIsNone(server._injection_version(ORIGINAL))
+        self.assertEqual(server._injection_version(legacy_inject(ORIGINAL)), 1)
+        self.assertEqual(server._injection_version("<!-- video-wallpaper:start -->x<!-- video-wallpaper:end -->"), 1)
+        self.assertEqual(server._injection_version(server.INJECT_START), server.INJECT_VERSION)
+
+    def test_css_hides_native_background_layer(self):
+        server.enable_wallpaper()
+        html = self.read_index()
+        # 2026-12 OTA 原生桌面背景层必须被隐藏，否则盖住注入视频导致黑屏
+        self.assertIn("div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0", html)
+        self.assertIn("display: none !important", html)
+
+    def test_watchdog_upgrades_v1_injection(self):
+        v1 = self._v1_inject(ORIGINAL)
+        self.write_index(v1)
+        # 配置已是 enabled（enable_wallpaper 已写入），旧注入应被自动升级
+        self.assertTrue(server.watchdog_once())
+        html = self.read_index()
+        self.assertIn(server.INJECT_START, html)
+        self.assertIn("div.relative.w-full.h-full.overflow-hidden", html)
+        self.assertEqual(html.count('id="video-bg"'), 1)
+        self.assertEqual(self.read_backup(), ORIGINAL)
+
+    def test_watchdog_upgrades_legacy_unmarked_injection(self):
+        self.write_index(legacy_inject(ORIGINAL))
+        cfg = server.load_config()
+        cfg["enabled"] = True
+        cfg["video"] = "clip.mp4"
+        server.save_config(cfg)
+        self.assertTrue(server.watchdog_once())
+        html = self.read_index()
+        self.assertIn(server.INJECT_START, html)
+        self.assertEqual(html.count('id="video-bg"'), 1)
+
+    def test_watchdog_noop_on_current_version(self):
+        server.enable_wallpaper()
+        before = self.read_index()
+        self.assertFalse(server.watchdog_once())
+        self.assertEqual(self.read_index(), before)
+
+    def test_strip_versioned_marker_restores_original(self):
+        server.enable_wallpaper()
+        self.assertEqual(server._strip_injection(self.read_index()), ORIGINAL)
+
+    def test_strip_mixed_versions(self):
+        # 页面里同时存在 v1 标记块与 v2 标记块（异常场景）也能全部剥离
+        server.enable_wallpaper()
+        html = self.read_index().replace(server.INJECT_START, "<!-- video-wallpaper:start -->", 1)
+        self.assertEqual(server._strip_injection(html), ORIGINAL)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
