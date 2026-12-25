@@ -12,7 +12,7 @@ import sqlite3
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 
-VERSION = "1.10.2"
+VERSION = "1.10.3"
 
 # 路径/端口支持环境变量覆盖（默认值与历史版本一致），便于隔离的 dev 实例与自动化测试
 WWW_DIR = os.environ.get("VW_WWW_DIR", "/opt/roceos/www")
@@ -375,7 +375,7 @@ def is_enabled():
 # 注入内容用显式标记包裹，便于可靠地剥离/重注入（OTA 自愈的基础）
 # 标记带版本号：CSS/脚本升级后，watchdog 发现旧版本注入会自动剥离重注入，
 # 不需要等下一次 OTA 或用户手动 Disable/Enable
-INJECT_VERSION = 2
+INJECT_VERSION = 3
 INJECT_START = f"<!-- video-wallpaper:start v{INJECT_VERSION} -->"
 INJECT_END = "<!-- video-wallpaper:end -->"
 INJECT_STYLE_ID = "video-wallpaper-style"
@@ -569,8 +569,9 @@ def enable_wallpaper(video=None, opacity=None, muted=None):
       #root .fixed.inset-0.-z-10.overflow-hidden, #root [class*="-z-10"][class*="overflow-hidden"] {{ display: none !important; }}
       /* iNextOS 2026-12 OTA 新增的原生桌面背景层（不透明，会盖住注入的视频）：
          结构为 div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0，
-         内含原生壁纸 video/图片/纯色/渐变。整层隐藏，让注入的视频透出来。 */
-      #root div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0 {{ display: none !important; }}
+         内含原生壁纸 video/图片/纯色/渐变。只隐藏带内联 background 样式的那层——
+         桌面图标层（Jw）是同结构兄弟节点（内联样式仅 padding-bottom），不能误伤。 */
+      #root div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0[style*="background"] {{ display: none !important; }}
     </style>"""
 
         # Build video tag + 实时轮询脚本

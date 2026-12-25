@@ -186,8 +186,14 @@ class TestInjectionVersioning(SelfHealTestBase):
         server.enable_wallpaper()
         html = self.read_index()
         # 2026-12 OTA 原生桌面背景层必须被隐藏，否则盖住注入视频导致黑屏
-        self.assertIn("div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0", html)
+        self.assertIn(
+            'div.relative.w-full.h-full.overflow-hidden > div.absolute.inset-0[style*="background"]',
+            html)
         self.assertIn("display: none !important", html)
+        # 回归（v1.10.2 事故）：不能存在不带 [style*="background"] 限定的裸选择器——
+        # 桌面图标层（Jw）与背景层同为 absolute inset-0 兄弟节点，裸选择器会把图标一起藏掉
+        self.assertNotIn(
+            "div.absolute.inset-0 { display: none", html)
 
     def test_watchdog_upgrades_v1_injection(self):
         v1 = self._v1_inject(ORIGINAL)
